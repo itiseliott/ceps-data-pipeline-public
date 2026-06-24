@@ -1,0 +1,40 @@
+# ----------------------------------------------------------------------------
+# Secrets & configuration locale — JAMAIS versionnés
+# ----------------------------------------------------------------------------
+.env
+src/ceps/.env
+
+# Clés privées SFTP / SSH : ne jamais committer
+*.ppk
+*.pem
+*.key
+id_rsa
+id_ed25519
+
+# ----------------------------------------------------------------------------
+# Artefacts Python
+# ----------------------------------------------------------------------------
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# ----------------------------------------------------------------------------
+# Données & sorties runtime (jamais dans le repo)
+# ----------------------------------------------------------------------------
+exports/
+fichiers_ceps/
+backups/
+data/
+pipeline.lock
+kestra
+_cmp/
+
+# Socle de référence legacy du seed-import (volumineux, fourni hors repo)
+src/ceps/CepsMetropole_*.csv
+
+# ----------------------------------------------------------------------------
+# Outillage local
+# ----------------------------------------------------------------------------
+.claude/

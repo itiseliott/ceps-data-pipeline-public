@@ -1,0 +1,151 @@
+id: injection
+namespace: ceps
+
+description: Pipeline ELT CEPS — récupération SFTP → Azure Blob, validation Pydantic, injection PostgreSQL.
+
+# Empêche deux exécutions simultanées (ex. : un backfill encore en cours quand le
+# schedule quotidien de 3h se déclenche). CANCEL plutôt que QUEUE : si une exécution
+# est déjà en cours, le déclenchement programmé est annulé plutôt que mis en attente
+# (les fichiers ne sont jamais supprimés du SFTP : rien n'est perdu, ils seront repris
+# à la prochaine exécution réussie).
+concurrency:
+  behavior: CANCEL
+  limit: 1
+
+tasks:
+  - id: stage_scripts
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    commands:
+      - cp /app/src/ceps/injectionBDD.py injectionBDD.py
+      - cp /app/src/ceps/config.py config.py
+      # Socle de référence (seed-import) : fichier legacy déposé dans ./src/ceps.
+      - cp /app/src/ceps/CepsMetropole_1265.csv CepsMetropole_1265.csv
+    outputFiles:
+      - injectionBDD.py
+      - config.py
+      - CepsMetropole_1265.csv
+
+  - id: run_injection
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: livrable_default
+      # Image pré-construite (deps Python figées) : voir Dockerfile à la racine.
+      # IF_NOT_PRESENT = utilise l'image locale sans tenter de la puller d'un registry.
+      pullPolicy: IF_NOT_PRESENT
+    containerImage: ceps-pipeline:latest
+    # Dimensionné pour un backfill complet (tous les fichiers en une exécution :
+    # ~2000 fichiers quotidiens depuis 2018 → plusieurs heures). Les runs quotidiens
+    # normaux finissent en minutes ; ce plafond ne sert qu'à éviter un run bloqué.
+    timeout: PT12H
+    retry:
+      type: constant
+      interval: PT1M
+      maxAttempt: 2
+    inputFiles:
+      injectionBDD.py: "{{ outputs.stage_scripts.outputFiles['injectionBDD.py'] }}"
+      config.py: "{{ outputs.stage_scripts.outputFiles['config.py'] }}"
+      # Clé privée SFTP (OpenSSH) écrite dans le runner depuis le KV Store. Le contenu
+      # de cp_isipharm.key est stocké dans la clé KV CEPS_FTP_KEY (secret).
+      cp_isipharm.key: "{{ kv('CEPS_FTP_KEY', errorOnMissing=false) }}"
+      # Socle de référence pour le seed-import (cf. CEPS_SEED_CSV plus bas).
+      CepsMetropole_1265.csv: "{{ outputs.stage_scripts.outputFiles['CepsMetropole_1265.csv'] }}"
+    env:
+      TZ: Europe/Paris
+      DB_SERVER: "{{ kv('DB_SERVER') }}"
+      DB_PORT: "{{ kv('DB_PORT') }}"
+      DB_NAME: "{{ kv('DB_NAME') }}"
+      DB_USER: "{{ kv('DB_USER') }}"
+      DB_PASSWORD: "{{ kv('DB_PASSWORD') }}"
+      AZURE_STORAGE_CONNECTION_STRING: "{{ kv('AZURE_STORAGE_CONNECTION_STRING') }}"
+      AZURE_CONTAINER_NAME: "{{ kv('AZURE_CONTAINER_NAME') }}"
+      AZURE_SOURCE_PREFIX: "{{ kv('AZURE_SOURCE_PREFIX', errorOnMissing=false) }}"
+      CEPS_FTP_HOST: "{{ kv('CEPS_FTP_HOST', errorOnMissing=false) }}"
+      CEPS_FTP_PORT: "{{ kv('CEPS_FTP_PORT', errorOnMissing=false) }}"
+      CEPS_FTP_USER: "{{ kv('CEPS_FTP_USER', errorOnMissing=false) }}"
+      # Chemin de la clé écrite par inputFiles dans le répertoire de travail du runner.
+      CEPS_FTP_KEY_PATH: "cp_isipharm.key"
+      CEPS_FTP_KEY_PASSPHRASE: "{{ kv('CEPS_FTP_KEY_PASSPHRASE', errorOnMissing=false) }}"
+      CEPS_FTP_PASSPHRASE: "{{ kv('CEPS_FTP_PASSPHRASE', errorOnMissing=false) }}"
+      CEPS_FTP_REMOTE_DIR: "{{ kv('CEPS_FTP_REMOTE_DIR', errorOnMissing=false) }}"
+      CEPS_FTP_PATTERN: "{{ kv('CEPS_FTP_PATTERN', errorOnMissing=false) }}"
+      PUSHGATEWAY_URL: "{{ kv('PUSHGATEWAY_URL', errorOnMissing=false) }}"
+      TEAMS_WEBHOOK_URL: "{{ kv('TEAMS_WEBHOOK_URL', errorOnMissing=false) }}"
+      EXPORT_FORMAT: "{{ kv('EXPORT_FORMAT', errorOnMissing=false) }}"
+      AZURE_EXPORT_CONTAINER: "{{ kv('AZURE_EXPORT_CONTAINER', errorOnMissing=false) }}"
+      AZURE_EXPORT_PREFIX: "{{ kv('AZURE_EXPORT_PREFIX', errorOnMissing=false) }}"
+      # Seed-import : socle de référence émis verbatim + ajout des seules clés absentes.
+      # Pointe sur le fichier injecté ci-dessus (chemin relatif au workdir du runner).
+      # Vider la valeur (ou retirer la ligne) pour un export 100 % recalculé.
+      CEPS_SEED_CSV: "CepsMetropole_1265.csv"
+      # Export DROM : 'csv' pour générer aussi un export_ceps_<code>_<date>.csv par territoire.
+      EXPORT_DROM: "{{ kv('EXPORT_DROM', errorOnMissing=false) }}"
+    commands:
+      - python injectionBDD.py
+      # Sauvegarde locale sur l'hôte : le Ceps.csv consolidé + son ZIP (l'export est
+      # par ailleurs déposé dans le conteneur Azure dédié par le script Python).
+      - mkdir -p exports
+      - tar czf exports.tar.gz -C exports .
+    # Récupère l'archive d'exports du conteneur éphémère vers le stockage Kestra.
+    outputFiles:
+      - exports.tar.gz
+
+  # Copie les exports sur la machine hôte. La tâche tourne dans le conteneur Kestra
+  # (runner Process), où ./exports de l'hôte est monté sur /exports (cf. docker-compose).
+  - id: copie_export_local
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    inputFiles:
+      exports.tar.gz: "{{ outputs.run_injection.outputFiles['exports.tar.gz'] }}"
+    commands:
+      - mkdir -p /exports
+      - tar xzf exports.tar.gz -C /exports
+
+# Notification Teams au niveau Kestra : couvre TOUS les échecs du flow, y compris
+# ceux survenant hors du script Python (image, staging, timeout…). Envoie une
+# Adaptive Card compatible avec le webhook Power Automate (« Workflows »).
+errors:
+  - id: notifier_teams
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{ kv('TEAMS_WEBHOOK_URL', errorOnMissing=false) }}"
+    method: POST
+    contentType: application/json
+    body: |
+      {
+        "type": "message",
+        "attachments": [
+          {
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": {
+              "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+              "type": "AdaptiveCard",
+              "version": "1.4",
+              "body": [
+                {"type": "TextBlock", "text": "🔴 Échec du flow CEPS « {{ flow.id }} »", "weight": "Bolder", "size": "Large", "color": "Attention", "wrap": true},
+                {"type": "FactSet", "facts": [
+                  {"title": "Namespace", "value": "{{ flow.namespace }}"},
+                  {"title": "Flow", "value": "{{ flow.id }}"},
+                  {"title": "Exécution", "value": "{{ execution.id }}"}
+                ]},
+                {"type": "TextBlock", "text": "Ouvrez l'exécution dans Kestra, puis cliquez sur la tâche en rouge → onglet Logs pour le détail de l'erreur.", "wrap": true, "isSubtle": true}
+              ],
+              "actions": [
+                {"type": "Action.OpenUrl", "title": "🔍 Voir l'exécution dans Kestra", "url": "{{ kv('KESTRA_BASE_URL', errorOnMissing=false) }}/ui/main/executions/{{ flow.namespace }}/{{ flow.id }}/{{ execution.id }}"}
+              ]
+            }
+          }
+        ]
+      }
+
+triggers:
+  - id: schedule_quotidien
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "0 3 * * *"
+    timezone: Europe/Paris
+    # Si Kestra était indisponible à l'heure prévue, rattrape la dernière
+    # exécution manquée au redémarrage. LAST suffit : une seule exécution
+    # de rattrapage retraite tous les fichiers Azure non encore intégrés.
+    recoverMissedSchedules: LAST

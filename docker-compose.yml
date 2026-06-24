@@ -1,0 +1,79 @@
+volumes:
+  postgres-data:
+    driver: local
+  postgres-ceps-data:
+    driver: local
+  kestra-data:
+    driver: local
+
+services:
+  postgres-ceps:
+    image: postgres:18.4
+    restart: unless-stopped
+    volumes:
+      - postgres-ceps-data:/var/lib/postgresql
+    environment:
+      POSTGRES_USER: ${POSTGRES_CEPS_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_CEPS_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_CEPS_DB}
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+
+  postgres:
+    image: postgres:18.4
+    restart: unless-stopped
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    environment:
+      POSTGRES_DB: ${KESTRA_DB_NAME}
+      POSTGRES_USER: ${KESTRA_DB_USER}
+      POSTGRES_PASSWORD: ${KESTRA_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+
+  kestra:
+    # Pinné par digest (référence immuable) = l'image validée en juin 2026.
+    # Pour mettre à jour : repull kestra/kestra:<version>, relever le nouveau digest
+    # (docker image inspect --format '{{index .RepoDigests 0}}') et le reporter ici.
+    image: kestra/kestra@sha256:56fa4b2ae60b609e3dd1e46b4650a15b2af22633a1d46c662a6503c0ea259d8d
+    pull_policy: missing
+    restart: unless-stopped
+    stop_grace_period: 6m
+    user: "root"
+    command: server standalone --worker-thread=128 --config /etc/config/application.yaml
+    environment:
+      # Secrets injectés dans application.yaml (placeholders ${...}) et le healthcheck.
+      KESTRA_DB_NAME: ${KESTRA_DB_NAME}
+      KESTRA_DB_USER: ${KESTRA_DB_USER}
+      KESTRA_DB_PASSWORD: ${KESTRA_DB_PASSWORD}
+      KESTRA_BASIC_AUTH_USERNAME: ${KESTRA_BASIC_AUTH_USERNAME}
+      KESTRA_BASIC_AUTH_PASSWORD: ${KESTRA_BASIC_AUTH_PASSWORD}
+    volumes:
+      - kestra-data:/app/storage
+      - ./flows:/flows:ro
+      - ./src:/app/src:ro
+      - ./sql:/app/sql:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/kestra-wd:/tmp/kestra-wd
+      - ./exports:/exports
+      - $PWD/config/application.yaml:/etc/config/application.yaml
+    ports:
+      - "8000:8080"
+    healthcheck:
+      # /ping = endpoint de liveness Kestra (sans authentification).
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/ping || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy

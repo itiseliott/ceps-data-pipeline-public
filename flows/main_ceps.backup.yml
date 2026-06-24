@@ -1,0 +1,92 @@
+id: backup
+namespace: ceps
+
+description: Sauvegarde quotidienne (pg_dump) de la base de données CEPS.
+
+tasks:
+  - id: stage_scripts
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    commands:
+      - cp /app/src/ceps/backup_db.py backup_db.py
+      - cp /app/src/ceps/config.py config.py
+    outputFiles:
+      - backup_db.py
+      - config.py
+
+  - id: run_backup
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: livrable_default
+      # Image pré-construite (deps Python + pg_dump 18) : voir Dockerfile à la racine.
+      # IF_NOT_PRESENT = utilise l'image locale sans tenter de la puller d'un registry.
+      pullPolicy: IF_NOT_PRESENT
+    containerImage: ceps-pipeline:latest
+    timeout: PT30M
+    retry:
+      type: constant
+      interval: PT1M
+      maxAttempt: 2
+    inputFiles:
+      backup_db.py: "{{ outputs.stage_scripts.outputFiles['backup_db.py'] }}"
+      config.py: "{{ outputs.stage_scripts.outputFiles['config.py'] }}"
+    env:
+      TZ: Europe/Paris
+      DB_SERVER: "{{ kv('DB_SERVER') }}"
+      DB_PORT: "{{ kv('DB_PORT') }}"
+      DB_NAME: "{{ kv('DB_NAME') }}"
+      DB_USER: "{{ kv('DB_USER') }}"
+      DB_PASSWORD: "{{ kv('DB_PASSWORD') }}"
+      # Dépôt de la sauvegarde dans Azure Blob (persistance hors-site). Sans
+      # AZURE_BACKUP_CONTAINER, le dump n'est PAS persisté (conteneur éphémère).
+      AZURE_STORAGE_CONNECTION_STRING: "{{ kv('AZURE_STORAGE_CONNECTION_STRING') }}"
+      AZURE_BACKUP_CONTAINER: "{{ kv('AZURE_BACKUP_CONTAINER', errorOnMissing=false) }}"
+      AZURE_BACKUP_PREFIX: "{{ kv('AZURE_BACKUP_PREFIX', errorOnMissing=false) }}"
+    commands:
+      - python backup_db.py
+
+# Notification Teams au niveau Kestra : couvre TOUS les échecs du flow, y compris
+# ceux survenant hors du script Python (image, staging, timeout…). Envoie une
+# Adaptive Card compatible avec le webhook Power Automate (« Workflows »).
+errors:
+  - id: notifier_teams
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{ kv('TEAMS_WEBHOOK_URL', errorOnMissing=false) }}"
+    method: POST
+    contentType: application/json
+    body: |
+      {
+        "type": "message",
+        "attachments": [
+          {
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": {
+              "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+              "type": "AdaptiveCard",
+              "version": "1.4",
+              "body": [
+                {"type": "TextBlock", "text": "🔴 Échec du flow CEPS « {{ flow.id }} »", "weight": "Bolder", "size": "Large", "color": "Attention", "wrap": true},
+                {"type": "FactSet", "facts": [
+                  {"title": "Namespace", "value": "{{ flow.namespace }}"},
+                  {"title": "Flow", "value": "{{ flow.id }}"},
+                  {"title": "Exécution", "value": "{{ execution.id }}"}
+                ]},
+                {"type": "TextBlock", "text": "Ouvrez l'exécution dans Kestra, puis cliquez sur la tâche en rouge → onglet Logs pour le détail de l'erreur.", "wrap": true, "isSubtle": true}
+              ],
+              "actions": [
+                {"type": "Action.OpenUrl", "title": "🔍 Voir l'exécution dans Kestra", "url": "{{ kv('KESTRA_BASE_URL', errorOnMissing=false) }}/ui/main/executions/{{ flow.namespace }}/{{ flow.id }}/{{ execution.id }}"}
+              ]
+            }
+          }
+        ]
+      }
+
+triggers:
+  - id: schedule_quotidien
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "0 3 * * *"
+    timezone: Europe/Paris
+    # Rattrape la dernière sauvegarde manquée si Kestra était indisponible.
+    recoverMissedSchedules: LAST

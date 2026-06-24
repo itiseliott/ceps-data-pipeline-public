@@ -1,0 +1,34 @@
+micronaut:
+  io:
+    watch:
+      enabled: true
+      paths:
+        - /flows
+
+datasources:
+  postgres:
+    url: jdbc:postgresql://postgres:5432/${KESTRA_DB_NAME}
+    driverClassName: org.postgresql.Driver
+    username: ${KESTRA_DB_USER}
+    password: ${KESTRA_DB_PASSWORD}
+kestra:
+  server:
+    basic-auth:
+      username: ${KESTRA_BASIC_AUTH_USERNAME} # doit etre une adresse e-mail valide
+      password: ${KESTRA_BASIC_AUTH_PASSWORD} # min. 8 caracteres, une majuscule et un chiffre
+  repository:
+    type: postgres
+  tutorial-flows:
+    enabled: false
+  flows:
+    path: /flows
+  storage:
+    type: local
+    local:
+      base-path: "/app/storage"
+  queue:
+    type: postgres
+  tasks:
+    tmp-dir:
+      path: /tmp/kestra-wd/tmp
+  url: http://localhost:8080/

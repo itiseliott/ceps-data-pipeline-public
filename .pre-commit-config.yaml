@@ -1,0 +1,22 @@
+# Hooks exécutés automatiquement à chaque `git commit`.
+# Installation : pip install pre-commit && pre-commit install
+# Lancer sur tout le dépôt : pre-commit run --all-files
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+      - id: detect-private-key        # bloque tout *.key / *.pem / clé SSH commitée par erreur
+      - id: check-merge-conflict
+      - id: mixed-line-ending
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.9.0
+    hooks:
+      - id: ruff                       # lint Python (src/ceps, tests)
+        args: ["--fix"]
+      - id: ruff-format                # formatage Python

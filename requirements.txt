@@ -1,0 +1,80 @@
+# ==============================================================================
+# DÉPENDANCES DU PROJET : SYSTÈME D'INTÉGRATION CEPS (POSTGRESQL)
+# ==============================================================================
+# 
+# Commande d'installation à exécuter dans l'environnement virtuel :
+# > pip install -r requirements.txt
+#
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. PILOTE DE BASE DE DONNÉES (NOUVELLE GÉNÉRATION)
+# ------------------------------------------------------------------------------
+# psycopg (v3) remplace psycopg2 pour une meilleure gestion du format binaire COPY.
+# La version [binary] inclut les dépendances C nécessaires pour Windows.
+psycopg[binary]>=3.1.18
+
+# ------------------------------------------------------------------------------
+# 2. GESTION DE LA SÉCURITÉ ET DE LA CONFIGURATION
+# ------------------------------------------------------------------------------
+# Bibliothèque permettant de charger le fichier ".env" pour isoler les 
+# informations sensibles (identifiants BDD, chemins de dossiers) du code source.
+python-dotenv==1.0.1
+
+# ------------------------------------------------------------------------------
+# 3. PARSING XML HAUTE PERFORMANCE
+# ------------------------------------------------------------------------------
+# Utilisé pour le parsing en flux (Streaming via iterparse) afin de traiter 
+# des fichiers XML massifs avec une empreinte RAM minimale et constante.
+lxml>=5.1.0
+
+# ------------------------------------------------------------------------------
+# 4. VALIDATION DE DONNÉES ET SCHÉMAS
+# ------------------------------------------------------------------------------
+# Pydantic garantit l'intégrité des données (formats CIP, tarifs positifs, etc.) 
+# directement en mémoire avant toute interaction avec la base de données.
+pydantic>=2.5.0,<2.10
+
+# ------------------------------------------------------------------------------
+# 5. ORCHESTRATION DE DONNÉES (DAG)
+# ------------------------------------------------------------------------------
+# Prefect remplace le planificateur Windows pour gérer les dépendances entre 
+# tâches, les reprises sur erreur (Retries) et la supervision du pipeline.
+prefect>=2.14.0,<3.0.0
+# Prefect 2.x est incompatible avec anyio 4.x (GatherTaskGroup) : on borne à <4
+anyio<4
+
+# ------------------------------------------------------------------------------
+# 6. TÉLÉMÉTRIE ET OBSERVABILITÉ
+# ------------------------------------------------------------------------------
+# Client officiel pour émettre des métriques (compteurs, jauges) vers 
+# un système de monitoring centralisé (Prometheus Pushgateway).
+prometheus-client>=0.20.0
+
+# ------------------------------------------------------------------------------
+# 7. OUTILS DE TESTS UNITAIRES
+# ------------------------------------------------------------------------------
+# Nécessaire pour mener à bien les tests de validation de la logique ETL.
+pytest>=7.4.0
+pytest-mock>=3.10.0
+
+# ------------------------------------------------------------------------------
+# 8. STOCKAGE AZURE BLOB
+# ------------------------------------------------------------------------------
+# SDK officiel Microsoft pour interagir avec Azure Blob Storage :
+# liste des blobs, téléchargement, copie et suppression (archivage).
+azure-storage-blob>=12.29.0
+
+# ------------------------------------------------------------------------------
+# 8 bis. SOURCE SFTP
+# ------------------------------------------------------------------------------
+# Client SSH/SFTP pur Python : récupère les fichiers CEPS quotidiens depuis le
+# serveur source (port SSH) avant de les déposer dans Azure Blob Storage.
+paramiko>=3.4.0
+
+# ------------------------------------------------------------------------------
+# 9. NOTIFICATIONS
+# ------------------------------------------------------------------------------
+# Utilisé pour envoyer une notification Teams (webhook entrant) en cas d'échec
+# du pipeline.
+requests>=2.31.0

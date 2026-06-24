@@ -1,0 +1,4 @@
+# Le build de l'image ne nécessite que requirements.txt (cf. Dockerfile).
+# On exclut tout le reste pour garder le contexte de build minimal et rapide.
+*
+!requirements.txt

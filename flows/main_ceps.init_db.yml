@@ -1,0 +1,106 @@
+id: init_db
+namespace: ceps
+
+description: |
+  Initialisation de la structure de la base de données CEPS.
+  Déclenchement manuel uniquement — opération irréversible.
+
+labels:
+  env: prod
+  criticality: high
+
+concurrency:
+  behavior: CANCEL
+  limit: 1
+
+inputs:
+  - id: force
+    type: SELECT
+    defaults: "non"
+    values:
+      - "non"
+      - "oui"
+    description: >
+      Recréer le schéma DE ZÉRO ? « oui » exécute `init_db.py --force`, soit
+      DROP SCHEMA ceps CASCADE avant réapplication. ⚠️ DESTRUCTIF — efface
+      toutes les données du schéma `ceps`. Laisser sur « non » en fonctionnement
+      normal (le flow est alors idempotent : le schéma existant n'est pas touché).
+
+tasks:
+  - id: stage_scripts
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.core.runner.Process
+    commands:
+      - cp /app/src/ceps/init_db.py init_db.py
+      - cp /app/src/ceps/config.py config.py
+      - cp /app/sql/schema_ceps_clean.sql schema_ceps_clean.sql
+    outputFiles:
+      - init_db.py
+      - config.py
+      - schema_ceps_clean.sql
+
+  - id: run_init_db
+    type: io.kestra.plugin.scripts.shell.Commands
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: livrable_default
+      # Image pré-construite (deps Python figées) : voir Dockerfile à la racine.
+      # IF_NOT_PRESENT = utilise l'image locale sans tenter de la puller d'un registry.
+      pullPolicy: IF_NOT_PRESENT
+    containerImage: ceps-pipeline:latest
+    timeout: PT15M
+    retry:
+      type: constant
+      interval: PT30S
+      maxAttempt: 2
+    inputFiles:
+      init_db.py: "{{ outputs.stage_scripts.outputFiles['init_db.py'] }}"
+      config.py: "{{ outputs.stage_scripts.outputFiles['config.py'] }}"
+      schema_ceps_clean.sql: "{{ outputs.stage_scripts.outputFiles['schema_ceps_clean.sql'] }}"
+    env:
+      TZ: Europe/Paris
+      DB_SERVER: "{{ kv('DB_SERVER') }}"
+      DB_PORT: "{{ kv('DB_PORT') }}"
+      DB_NAME: "{{ kv('DB_NAME') }}"
+      DB_USER: "{{ kv('DB_USER') }}"
+      DB_PASSWORD: "{{ kv('DB_PASSWORD') }}"
+    commands:
+      # --force ajouté uniquement si l'input « force » vaut « oui » au lancement.
+      - "python init_db.py {{ inputs.force == 'oui' ? '--force' : '' }}"
+
+# Notification Teams au niveau Kestra : couvre TOUS les échecs du flow, y compris
+# ceux survenant hors du script Python (image, staging, timeout…). Envoie une
+# Adaptive Card compatible avec le webhook Power Automate (« Workflows »).
+errors:
+  - id: notifier_teams
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{ kv('TEAMS_WEBHOOK_URL', errorOnMissing=false) }}"
+    method: POST
+    contentType: application/json
+    body: |
+      {
+        "type": "message",
+        "attachments": [
+          {
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": {
+              "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+              "type": "AdaptiveCard",
+              "version": "1.4",
+              "body": [
+                {"type": "TextBlock", "text": "🔴 Échec du flow CEPS « {{ flow.id }} »", "weight": "Bolder", "size": "Large", "color": "Attention", "wrap": true},
+                {"type": "FactSet", "facts": [
+                  {"title": "Namespace", "value": "{{ flow.namespace }}"},
+                  {"title": "Flow", "value": "{{ flow.id }}"},
+                  {"title": "Exécution", "value": "{{ execution.id }}"}
+                ]},
+                {"type": "TextBlock", "text": "Ouvrez l'exécution dans Kestra, puis cliquez sur la tâche en rouge → onglet Logs pour le détail de l'erreur.", "wrap": true, "isSubtle": true}
+              ],
+              "actions": [
+                {"type": "Action.OpenUrl", "title": "🔍 Voir l'exécution dans Kestra", "url": "{{ kv('KESTRA_BASE_URL', errorOnMissing=false) }}/ui/main/executions/{{ flow.namespace }}/{{ flow.id }}/{{ execution.id }}"}
+              ]
+            }
+          }
+        ]
+      }

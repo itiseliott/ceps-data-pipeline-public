@@ -1,0 +1,15 @@
+{
+  "folders": [
+    {
+      "name": "CEPS",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/__pycache__": true,
+      "**/*.pyc": true,
+      ".git": true
+    }
+  }
+}
